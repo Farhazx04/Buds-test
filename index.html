@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <title>realme Buds Air 6</title>
+  <style>
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+    body { background: #0f0f11; color: #f5f5f7; margin: 0; padding: 20px; display: flex; flex-direction: column; align-items: center; }
+    .card { width: 100%; max-width: 400px; background: #1c1c1e; border-radius: 18px; padding: 18px; margin-bottom: 16px; }
+    h1 { font-size: 20px; margin: 0 0 6px; text-align: center; }
+    .sub { font-size: 13px; color: #8e8e93; text-align: center; margin-bottom: 14px; }
+    .stats { display: flex; justify-content: space-around; background: #2c2c2e; padding: 12px; border-radius: 12px; margin-bottom: 14px; font-size: 14px; font-weight: 600; }
+    button { width: 100%; padding: 15px; margin: 6px 0; font-size: 15px; font-weight: 600; border-radius: 12px; border: none; background: #2c2c2e; color: #fff; cursor: pointer; }
+    button.connect { background: #ffd60a; color: #000; }
+    button.active { background: #0a84ff; color: #fff; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    #log { font-family: ui-monospace, monospace; font-size: 11px; color: #98989d; background: #000; padding: 10px; border-radius: 10px; height: 90px; overflow-y: auto; word-break: break-all; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>realme Buds Air 6</h1>
+    <div class="sub" id="status">Not Connected</div>
+    <div class="stats">
+      <span id="batL">Left: --%</span>
+      <span id="batR">Right: --%</span>
+      <span id="batC">Case: --%</span>
+    </div>
+    <button class="connect" onclick="connectBuds()">Connect & Handshake</button>
+    <button onclick="getBattery()">Refresh Battery</button>
+  </div>
+
+  <div class="card">
+    <div class="sub">Noise Control</div>
+    <button id="m-08" onclick="sendANC(0x08)">ANC Max (Deep)</button>
+    <button id="m-20" onclick="sendANC(0x20)">ANC Smart (Adaptive)</button>
+    <div class="grid">
+      <button id="m-10" onclick="sendANC(0x10)">ANC Medium</button>
+      <button id="m-04" onclick="sendANC(0x04)">ANC Light</button>
+    </div>
+    <button id="m-02" onclick="sendANC(0x02)">Transparency Mode</button>
+    <button id="m-01" onclick="sendANC(0x01)">Normal (ANC Off)</button>
+  </div>
+
+  <div class="card">
+    <div id="log">Ready. Close LightBlue first so it doesn't hold the BLE lock.</div>
+  </div>
+
+  <script>
+    let writeChar = null;
+    let seq = 2;
+
+    const hexToBytes = hex => new Uint8Array(hex.match(/.{1,2}/g).map(b => parseInt(b, 16)));
+    const bytesToHex = buf => Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+
+    function addLog(msg) {
+      const el = document.getElementById('log');
+      el.innerHTML = msg + '<br>' + el.innerHTML;
+    }
+
+    function highlightMode(modeHex) {
+      document.querySelectorAll('[id^="m-"]').forEach(b => b.classList.remove('active'));
+      const btn = document.getElementById('m-' + modeHex.toLowerCase());
+      if (btn) btn.classList.add('active');
+    }
+
+    function parsePackets(hex) {
+      const parts = hex.split(/(?=AA[0-9A-F]{2}0000)/);
+      for (const pkt of parts) {
+        if (!pkt.startsWith("AA")) continue;
+        if (pkt.slice(8, 12) === "0081") {
+          document.getElementById('status').innerText = "Connected & Ready";
+          addLog("Handshake OK (0x8100)");
+          getBattery();
+        } else if (pkt.slice(8, 12) === "0484") {
+          addLog("ANC Confirmed (0x8404)");
+        } else if (pkt.slice(8, 12) === "0402" && pkt.slice(18, 24) === "030101") {
+          const modeByte = pkt.slice(24, 26);
+          highlightMode(modeByte);
+          addLog("Gesture -> Mode 0x" + modeByte);
+        } else if (pkt.slice(8, 12) === "0681" && pkt.length >= 30) {
+          const l = parseInt(pkt.slice(22, 24), 16) & 0x7F;
+          const r = parseInt(pkt.slice(26, 28), 16) & 0x7F;
+          const c = parseInt(pkt.slice(30, 32), 16) & 0x7F;
+          document.getElementById('batL').innerText = `Left: ${l}%`;
+          document.getElementById('batR').innerText = `Right: ${r}%`;
+          document.getElementById('batC').innerText = c > 0 ? `Case: ${c}%` : `Case: Closed`;
+          addLog(`Battery -> L:${l}% R:${r}%`);
+        }
+      }
+    }
+
+    async function connectBuds() {
+      try {
+        document.getElementById('status').innerText = "Pick your earbuds...";
+        const device = await navigator.bluetooth.requestDevice({
+          acceptAllDevices: true,
+          optionalServices: [0x08A4]
+        });
+
+        device.addEventListener('gattserverdisconnected', () => {
+          document.getElementById('status').innerText = "Disconnected";
+          writeChar = null;
+          addLog("Disconnected.");
+        });
+
+        const server = await device.gatt.connect();
+        const service = await server.getPrimaryService(0x08A4);
+        const chars = await service.getCharacteristics();
+
+        for (const c of chars) {
+          if (c.properties.notify || c.properties.indicate) {
+            await c.startNotifications();
+            c.addEventListener('characteristicvaluechanged', e => {
+              parsePackets(bytesToHex(e.target.value.buffer));
+            });
+          }
+          if (c.properties.write || c.properties.writeWithoutResponse) {
+            writeChar = c;
+          }
+        }
+
+        await writeChar.writeValue(hexToBytes("AA0700000001010000"));
+      } catch (err) {
+        document.getElementById('status').innerText = "Error";
+        addLog("Error: " + err.message);
+      }
+    }
+
+    async function sendANC(modeByte) {
+      if (!writeChar) return addLog("Tap Connect first.");
+      const s = (seq++ & 0xFF).toString(16).padStart(2, '0');
+      const m = modeByte.toString(16).padStart(2, '0');
+      highlightMode(m);
+      await writeChar.writeValue(hexToBytes(`AA0A00000404${s}03000101${m}`));
+    }
+
+    async function getBattery() {
+      if (!writeChar) return;
+      const s = (seq++ & 0xFF).toString(16).padStart(2, '0');
+      await writeChar.writeValue(hexToBytes(`AA0700000601${s}0000`));
+    }
+  </script>
+</body>
+</html>
