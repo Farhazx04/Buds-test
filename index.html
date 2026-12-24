@@ -44,12 +44,13 @@
   </div>
 
   <div class="card">
-    <div id="log">Ready. Close LightBlue first so it doesn't hold the BLE lock.</div>
+    <div id="log">Ready. Wait 2 seconds after loading before tapping Connect.</div>
   </div>
 
   <script>
     let writeChar = null;
     let seq = 2;
+    const SERVICE_UUID = "000008a4-0000-1000-8000-00805f9b34fb";
 
     const hexToBytes = hex => new Uint8Array(hex.match(/.{1,2}/g).map(b => parseInt(b, 16)));
     const bytesToHex = buf => Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
@@ -93,10 +94,15 @@
 
     async function connectBuds() {
       try {
+        if (!navigator.bluetooth) {
+          addLog("Error: Web Bluetooth not ready. Reload page & wait 2 sec.");
+          return;
+        }
+
         document.getElementById('status').innerText = "Pick your earbuds...";
         const device = await navigator.bluetooth.requestDevice({
           acceptAllDevices: true,
-          optionalServices: [0x08A4]
+          optionalServices: [SERVICE_UUID]
         });
 
         device.addEventListener('gattserverdisconnected', () => {
@@ -106,7 +112,7 @@
         });
 
         const server = await device.gatt.connect();
-        const service = await server.getPrimaryService(0x08A4);
+        const service = await server.getPrimaryService(SERVICE_UUID);
         const chars = await service.getCharacteristics();
 
         for (const c of chars) {
@@ -124,7 +130,7 @@
         await writeChar.writeValue(hexToBytes("AA0700000001010000"));
       } catch (err) {
         document.getElementById('status').innerText = "Error";
-        addLog("Error: " + err.message);
+        addLog("Error: " + (err && err.message ? err.message : String(err)));
       }
     }
 
@@ -144,3 +150,4 @@
   </script>
 </body>
 </html>
+
