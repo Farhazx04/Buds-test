@@ -7,15 +7,19 @@
   <style>
     * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
     body { background: #0f0f11; color: #f5f5f7; margin: 0; padding: 20px; display: flex; flex-direction: column; align-items: center; }
-    .card { width: 100%; max-width: 400px; background: #1c1c1e; border-radius: 18px; padding: 18px; margin-bottom: 16px; }
+    .card { width: 100%; max-width: 420px; background: #1c1c1e; border-radius: 18px; padding: 18px; margin-bottom: 16px; }
     h1 { font-size: 20px; margin: 0 0 6px; text-align: center; }
     .sub { font-size: 13px; color: #8e8e93; text-align: center; margin-bottom: 14px; }
     .stats { display: flex; justify-content: space-around; background: #2c2c2e; padding: 12px; border-radius: 12px; margin-bottom: 14px; font-size: 14px; font-weight: 600; }
-    button { width: 100%; padding: 15px; margin: 6px 0; font-size: 15px; font-weight: 600; border-radius: 12px; border: none; background: #2c2c2e; color: #fff; cursor: pointer; }
+    button { width: 100%; padding: 14px; margin: 6px 0; font-size: 15px; font-weight: 600; border-radius: 12px; border: none; background: #2c2c2e; color: #fff; cursor: pointer; }
     button.connect { background: #ffd60a; color: #000; }
     button.active { background: #0a84ff; color: #fff; }
     .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-    #log { font-family: ui-monospace, monospace; font-size: 11px; color: #98989d; background: #000; padding: 10px; border-radius: 10px; height: 90px; overflow-y: auto; word-break: break-all; }
+    .offsets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
+    .offsets label { display: flex; flex-direction: column; font-size: 11px; color: #a1a1a6; gap: 4px; }
+    .offsets input { background: #2c2c2e; color: #fff; border: 1px solid #3a3a3c; border-radius: 8px; padding: 8px; font-size: 14px; text-align: center; }
+    .raw { font-family: ui-monospace, monospace; font-size: 11px; color: #ffd60a; background: #111; padding: 8px 10px; border-radius: 10px; margin-top: 10px; word-break: break-all; }
+    #log { font-family: ui-monospace, monospace; font-size: 11px; color: #98989d; background: #000; padding: 10px; border-radius: 10px; height: 130px; overflow-y: auto; word-break: break-all; }
   </style>
 </head>
 <body>
@@ -28,7 +32,16 @@
       <span id="batC">Case: --%</span>
     </div>
     <button class="connect" onclick="connectBuds()">Connect & Handshake</button>
-    <button onclick="getBattery()">Refresh Battery</button>
+    <div class="grid">
+      <button onclick="getBattery()">Refresh Battery</button>
+      <button onclick="clearLog()">Clear Log</button>
+    </div>
+    <div class="offsets">
+      <label>L Byte idx <input id="idxL" type="number" min="0" max="32" value="11" onchange="reparseLastBattery()"></label>
+      <label>R Byte idx <input id="idxR" type="number" min="0" max="32" value="13" onchange="reparseLastBattery()"></label>
+      <label>C Byte idx <input id="idxC" type="number" min="0" max="32" value="15" onchange="reparseLastBattery()"></label>
+    </div>
+    <div class="raw" id="lastBatRaw">Last 0681: waiting...</div>
   </div>
 
   <div class="card">
@@ -50,14 +63,25 @@
   <script>
     let writeChar = null;
     let seq = 2;
+    let rxBuffer = "";
+    let lastBatteryBytes = null;
     const SERVICE_UUID = "000008a4-0000-1000-8000-00805f9b34fb";
 
     const hexToBytes = hex => new Uint8Array(hex.match(/.{1,2}/g).map(b => parseInt(b, 16)));
-    const bytesToHex = buf => Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+
+    function bytesToHex(view) {
+      const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+      return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+    }
 
     function addLog(msg) {
       const el = document.getElementById('log');
-      el.innerHTML = msg + '<br>' + el.innerHTML;
+      const time = new Date().toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      el.innerHTML = `[${time}] ${msg}<br>` + el.innerHTML;
+    }
+
+    function clearLog() {
+      document.getElementById('log').innerHTML = "";
     }
 
     function highlightMode(modeHex) {
@@ -66,28 +90,87 @@
       if (btn) btn.classList.add('active');
     }
 
+    function formatBatVal(rawByte) {
+      if (rawByte === undefined) return "--%";
+      const val = rawByte & 0x7F;
+      const charging = (rawByte & 0x80) !== 0;
+      return `${val}%${charging ? " ⚡" : ""}`;
+    }
+
+    function applyBatteryBytes(bytes) {
+      const idxL = parseInt(document.getElementById('idxL').value, 10) || 0;
+      const idxR = parseInt(document.getElementById('idxR').value, 10) || 0;
+      const idxC = parseInt(document.getElementById('idxC').value, 10) || 0;
+
+      document.getElementById('batL').innerText = `Left: ${formatBatVal(bytes[idxL])}`;
+      document.getElementById('batR').innerText = `Right: ${formatBatVal(bytes[idxR])}`;
+      const caseVal = bytes[idxC];
+      document.getElementById('batC').innerText = (caseVal && (caseVal & 0x7F) > 0)
+        ? `Case: ${formatBatVal(caseVal)}`
+        : "Case: Closed";
+    }
+
+    function reparseLastBattery() {
+      if (lastBatteryBytes) applyBatteryBytes(lastBatteryBytes);
+    }
+
+    function handleFrame(pkt) {
+      if (pkt.length < 12) return;
+      const cmd = pkt.slice(8, 12);
+
+      if (cmd === "0081") {
+        document.getElementById('status').innerText = "Connected & Ready";
+        addLog("Handshake OK (0x8100)");
+        getBattery();
+      } else if (cmd === "0484") {
+        addLog("ANC Confirmed (0x8404)");
+      } else if (cmd === "0402" && pkt.slice(18, 24) === "030101") {
+        const modeByte = pkt.slice(24, 26);
+        highlightMode(modeByte);
+        addLog("Gesture -> Mode 0x" + modeByte);
+      } else if (cmd === "0681") {
+        const bytes = [];
+        for (let i = 0; i + 1 < pkt.length; i += 2) {
+          bytes.push(parseInt(pkt.slice(i, i + 2), 16));
+        }
+        lastBatteryBytes = bytes;
+        const hexSpaced = bytes.map((b, i) => `${i}:${b.toString(16).padStart(2, '0').toUpperCase()}`).join(' ');
+        document.getElementById('lastBatRaw').innerText = `0681 (${bytes.length}B): ${hexSpaced}`;
+        applyBatteryBytes(bytes);
+        addLog(`Battery raw -> ${pkt}`);
+      } else {
+        addLog(`RX ${cmd}: ${pkt}`);
+      }
+    }
+
     function parsePackets(hex) {
-      const parts = hex.split(/(?=AA[0-9A-F]{2}0000)/);
-      for (const pkt of parts) {
-        if (!pkt.startsWith("AA")) continue;
-        if (pkt.slice(8, 12) === "0081") {
-          document.getElementById('status').innerText = "Connected & Ready";
-          addLog("Handshake OK (0x8100)");
-          getBattery();
-        } else if (pkt.slice(8, 12) === "0484") {
-          addLog("ANC Confirmed (0x8404)");
-        } else if (pkt.slice(8, 12) === "0402" && pkt.slice(18, 24) === "030101") {
-          const modeByte = pkt.slice(24, 26);
-          highlightMode(modeByte);
-          addLog("Gesture -> Mode 0x" + modeByte);
-        } else if (pkt.slice(8, 12) === "0681" && pkt.length >= 30) {
-          const l = parseInt(pkt.slice(22, 24), 16) & 0x7F;
-          const r = parseInt(pkt.slice(26, 28), 16) & 0x7F;
-          const c = parseInt(pkt.slice(30, 32), 16) & 0x7F;
-          document.getElementById('batL').innerText = `Left: ${l}%`;
-          document.getElementById('batR').innerText = `Right: ${r}%`;
-          document.getElementById('batC').innerText = c > 0 ? `Case: ${c}%` : `Case: Closed`;
-          addLog(`Battery -> L:${l}% R:${r}%`);
+      rxBuffer += hex;
+
+      while (rxBuffer.length >= 4) {
+        const start = rxBuffer.indexOf("AA");
+        if (start === -1) {
+          rxBuffer = "";
+          return;
+        }
+        if (start > 0) rxBuffer = rxBuffer.slice(start);
+        if (rxBuffer.length < 12) return;
+
+        // Try length-based framing first, with safe fallback to next AA header
+        const lenByte = parseInt(rxBuffer.slice(2, 4), 16);
+        const candidateLen = (lenByte + 2) * 2;
+        const nextAA = rxBuffer.indexOf("AA", 2);
+
+        if (candidateLen >= 12 && rxBuffer.length >= candidateLen) {
+          const pkt = rxBuffer.slice(0, candidateLen);
+          rxBuffer = rxBuffer.slice(candidateLen);
+          handleFrame(pkt);
+        } else if (nextAA !== -1) {
+          const pkt = rxBuffer.slice(0, nextAA);
+          rxBuffer = rxBuffer.slice(nextAA);
+          handleFrame(pkt);
+        } else {
+          if (rxBuffer.length > 512) rxBuffer = rxBuffer.slice(-256);
+          return;
         }
       }
     }
@@ -99,6 +182,7 @@
           return;
         }
 
+        rxBuffer = "";
         document.getElementById('status').innerText = "Pick your earbuds...";
         const device = await navigator.bluetooth.requestDevice({
           acceptAllDevices: true,
@@ -119,7 +203,7 @@
           if (c.properties.notify || c.properties.indicate) {
             await c.startNotifications();
             c.addEventListener('characteristicvaluechanged', e => {
-              parsePackets(bytesToHex(e.target.value.buffer));
+              parsePackets(bytesToHex(e.target.value));
             });
           }
           if (c.properties.write || c.properties.writeWithoutResponse) {
